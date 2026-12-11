@@ -10,10 +10,10 @@ on:
     inputs:
       android_personas:
         description: Android personas from personas.json (comma-separated, all = every Android persona, none = skip Android)
-        default: "anna,malik"
+        default: "none"
       ios_personas:
         description: iOS personas from personas.json (comma-separated, all = every iOS persona, none = skip iOS)
-        default: "clara,jonas"
+        default: "noah,clara,sven,yuki"
       web_personas:
         description: Web personas from personas.json, a phone's browser on web_url (comma-separated, all = every web persona, none = skip the web)
         default: "none"
@@ -22,10 +22,10 @@ on:
         default: ""
       app_dir:
         description: App folder (where package.json is)
-        default: demo-app
+        default: ios
       app_id:
         description: Android package / iOS bundle id (if a platform uses another id, the one inside its built app is used)
-        default: com.example.tinytodo
+        default: com.nitishmahesh.jodi
       framework:
         description: auto, flutter, expo, react-native, capacitor, nativescript, kmp, native or maui
         default: auto
@@ -46,13 +46,13 @@ on:
         default: ""
       source_repo:
         description: owner/name of the app repo (empty = this repo)
-        default: ""
+        default: "nitishm03/jodi"
       ref:
         description: Branch, tag or full SHA of the app repo (empty = default branch)
         default: ""
       brief:
-        description: Agent brief file
-        default: AGENT_BRIEF.md
+        description: Agent brief file (briefs/jodi.md is written at run time from the app repo's testers/brief.md)
+        default: briefs/jodi.md
       bug_report:
         description: "Bug to reproduce instead of exploring: an issue (owner/repo#123 or its URL) or the steps as text. Agents follow it: read it first"
         default: ""
@@ -226,6 +226,7 @@ jobs:
           BUILD_ARGS_SECRET: ${{ secrets.BUILD_ARGS }}
           ARTIFACT: ${{ inputs.ios_app_path }}
           IOS_SCHEME: ${{ vars.IOS_SCHEME }}   # optional repo variable, for projects with several schemes
+          IOS_CONFIGURATION: Debug   # Jodi: the Debug build talks to localhost:3000 and offers the test-only sign-in
           FRAMEWORK: ${{ inputs.framework }}   # through env, like the others: ${{ }} in run: is shell
         run: bash scripts/build/ios.sh "$APP_DIR" "$FRAMEWORK"
       - name: Encrypt .app
@@ -444,6 +445,33 @@ jobs:
             d com.apple.Preferences $k -bool YES; d com.apple.keyboard.preferences $k -bool YES
           done
           xcrun simctl shutdown "$UDID" && xcrun simctl boot "$UDID" && xcrun simctl bootstatus "$UDID" -b >/dev/null
+
+      # Jodi: the app needs its server. Each test Mac runs its own, empty and
+      # thrown away with the job, so no real account or data is ever involved.
+      # It has no speech or email keys: the app falls back to the phone's voice.
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.source_repo }}
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.SOURCE_REPO_TOKEN || github.token }}
+          path: jodi-server
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Jodi test server and a pretend partner
+        run: |
+          cd jodi-server
+          npm ci --no-audit --no-fund --loglevel=error
+          export JODI_DATA_DIR="$RUNNER_TEMP/jodi-data"; mkdir -p "$JODI_DATA_DIR"
+          NEXT_TELEMETRY_DISABLED=1 nohup npx next dev -p 3000 > "$RUNNER_TEMP/jodi-server.log" 2>&1 &
+          for i in $(seq 1 90); do curl -s -o /dev/null localhost:3000 && break; sleep 2; done
+          CODE=$(bash testers/seed.sh http://localhost:3000 Meera)
+          # Compile the routes the app calls first, so the agent doesn't wait on them
+          for r in api/session api/dashboard api/content api/feed api/convos api/couple-quiz api/invites/resolve; do
+            curl -s -o /dev/null "localhost:3000/$r" || true
+          done
+          cd .. && { cat jodi-server/testers/brief.md; echo "$CODE"; } > briefs/jodi.md
+          echo "Pretend partner ready, invite code $CODE"
 
       - name: Bug report to reproduce
         if: inputs.bug_report != ''
